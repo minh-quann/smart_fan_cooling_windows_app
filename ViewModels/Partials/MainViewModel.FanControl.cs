@@ -344,6 +344,56 @@ namespace SmartFanCooling.ViewModels
             SaveProfilesToDisk();
         }
 
+        /// <summary>
+        /// Push the current app profile's fan state to firmware after a new connection is established.
+        /// Called once after receiving the first firmware status report to avoid the "fan stops then restarts" issue.
+        /// We send the profile's fan speed, LED mode, and brightness directly without triggering OnChanged handlers.
+        /// </summary>
+        private void SyncAppProfileToFirmware()
+        {
+            if (!IsConnected || ActiveConnectionType != "USB_SERIAL") return;
+
+            // Determine target fan speed from current app state
+            int targetPwm = ActiveProfile?.FanPwm ?? FanPwm;
+            if (targetPwm <= 0 && ActiveProfile != null && ActiveProfile.TargetRpm > 0)
+            {
+                targetPwm = Math.Clamp((int)Math.Round(ActiveProfile.TargetRpm / 28.0), 1, 100);
+            }
+
+            // Send fan speed directly to firmware — this is the single source of truth push
+            if (targetPwm > 0)
+            {
+                _serialService.SetFanSpeed(targetPwm);
+                _serialService.SetFanState(true);
+            }
+
+            // Sync LED settings from profile
+            if (ActiveProfile != null)
+            {
+                _serialService.SetLedMode(ActiveProfile.LedMode);
+                if (ActiveProfile.LedBrightness > 0)
+                {
+                    int byteVal = Math.Clamp((int)(ActiveProfile.LedBrightness * 2.55), 0, 255);
+                    _serialService.SetLedBrightness(byteVal);
+                }
+                _serialService.SetLedSpeed(Math.Clamp(ActiveProfile.LedSpeed, 1, 100));
+                _serialService.SetLedDirection(ActiveProfile.IsLedReverse);
+
+                // Send color for Static/Breathing modes
+                if ((ActiveProfile.LedMode == 1 || ActiveProfile.LedMode == 3) && !string.IsNullOrEmpty(ActiveProfile.LedColorHex))
+                {
+                    try
+                    {
+                        var color = System.Drawing.ColorTranslator.FromHtml(ActiveProfile.LedColorHex);
+                        _serialService.SetLedColor(color.R, color.G, color.B);
+                    }
+                    catch { }
+                }
+            }
+
+            StatusMessage = $"✅ Đã đồng bộ Profile [{ActiveProfile?.Name ?? "Default"}] ({targetPwm}%) sang ESP32.";
+        }
+
         public static string GetLedModeDisplayName(int mode) => mode switch
         {
             0 => "Tắt",

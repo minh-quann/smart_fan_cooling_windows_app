@@ -12,6 +12,12 @@ namespace SmartFanCooling.ViewModels
     /// </summary>
     public partial class MainViewModel
     {
+        // Track whether app needs to sync fan state to firmware after initial connection.
+        // Set true when auto-connect succeeds; cleared after firmware's first status report.
+        private bool _pendingFanSync = false;
+        // Track whether we have received at least one firmware status report since connecting.
+        // Used to avoid sending fan commands before firmware is fully booted.
+        private bool _receivedFirstFirmwareReport = false;
         // Connection State
         [ObservableProperty] private string _selectedComPort = "";
         [ObservableProperty] private bool _isConnected = false;
@@ -253,6 +259,10 @@ namespace SmartFanCooling.ViewModels
                         ConnectionStatusText = $"ONLINE (Cáp USB - {targetPort})";
                         StatusMessage = $"⚡ [Ưu Tiên Cáp USB] Đã tự động kết nối ESP32-S3 qua dây cáp USB ({targetPort}) [Ưu tiên hàng đầu].";
                         UpdateEspHardwareTelemetry(true);
+                        // Defer fan state sync — wait for firmware's first status report
+                        // before pushing app profile to avoid sending fan_speed=0 during boot
+                        _pendingFanSync = true;
+                        _receivedFirstFirmwareReport = false;
                     }
                 }
             }

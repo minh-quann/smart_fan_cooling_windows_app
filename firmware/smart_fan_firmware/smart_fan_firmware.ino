@@ -23,12 +23,15 @@ static bool _crashCounterCleared = false;
 void setup() {
   Serial.begin(115200);
   while (!Serial && millis() < 3000) delay(10);
-  delay(1000);
-  Serial.println("\n=== Llano Smart Fan v2.1 (USB + BLE + WiFi) ===");
+  delay(100);  // Minimal delay (was 1000ms — caused visible fan stop during boot)
 
+  // Initialize fan controller FIRST to minimize fan downtime during boot.
+  // Fan reads NVS and applies saved PWM immediately — no intermediate stop.
   Serial.println("[1/7] Fan...");
   initFan();
-  Serial.println("[OK] Fan controller");
+  Serial.println("[OK] Fan controller (NVS restored immediately)");
+
+  Serial.println("\n=== Llano Smart Fan v2.1 (USB + BLE + WiFi) ===");
 
   Serial.println("[2/7] Encoder...");
   initEncoder();
@@ -57,8 +60,6 @@ void setup() {
   // Setup encoder 2 (scroll wheel) with interrupt
   initEncoder2();
   Serial.println("[OK] Enc2 (scroll wheel) GPIO 15/16 ready");
-
-  // Fan state already restored and applied by initFan() from NVS
 
   Serial.println("=== System Ready ===\n");
 }

@@ -124,6 +124,18 @@ namespace SmartFanCooling.ViewModels
             {
                 App.MainWindowInstance?.DispatcherQueue.TryEnqueue(() =>
                 {
+                    // On first firmware status report after connecting, sync app profile to firmware.
+                    // This avoids the "fan stops then restarts" issue during auto-start:
+                    // Instead of blindly accepting firmware's NVS state, we push the app's active profile
+                    // to firmware AFTER confirming firmware is alive and responding.
+                    if (_pendingFanSync && !_receivedFirstFirmwareReport)
+                    {
+                        _receivedFirstFirmwareReport = true;
+                        _pendingFanSync = false;
+                        SyncAppProfileToFirmware();
+                        return; // Skip processing this report — we just pushed our state
+                    }
+
                     if (FanPwm != fanPct)
                     {
                         _isSyncingFromHardware = true;
@@ -262,13 +274,14 @@ namespace SmartFanCooling.ViewModels
                 UpdateEspHardwareTelemetry(IsConnected);
                 CheckActiveAppAndAutoSwitchProfile();
 
-                // When offline, Llano Hub RPM is strictly 0 — sync all fan state
+                // When offline, Llano Hub RPM is strictly 0 — only reset display RPM
+                // but preserve FanPwm/TargetRpm from active profile so reconnect can restore correctly.
+                // DO NOT set FanPwm=0 here — it creates a race condition where reconnecting
+                // during auto-start would send fan_speed=0 to firmware, causing fan to stop briefly.
                 if (!IsConnected)
                 {
                     _isSyncingFromHardware = true;
                     FanRpm = 0;
-                    TargetRpm = 0;
-                    FanPwm = 0;
                     IsFanStateOn = false;
                     _isSyncingFromHardware = false;
                 }

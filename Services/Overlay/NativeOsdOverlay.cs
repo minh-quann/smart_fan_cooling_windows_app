@@ -544,14 +544,15 @@ namespace SmartFanCooling.Services
             SetBkMode(memDc, 1); // TRANSPARENT BK MODE
 
             int fpsVal = CalculateRealGameFps();
-            bool shouldRenderFps = showFps && isGameActive && fpsVal > 0;
+            // Always render FPS when the user has enabled it (no longer requires active game/3D app)
+            bool shouldRenderFps = showFps;
 
             // Precise Width Measurement simulation pass
             int measuredX = sidePadding;
             if (shouldRenderFps)
             {
                 GetTextExtentPoint32W(memDc, "FPS |", 5, out SIZE s1);
-                string fpsStr = $"{fpsVal}";
+                string fpsStr = fpsVal > 0 ? $"{fpsVal}" : "--";
                 GetTextExtentPoint32W(memDc, fpsStr, fpsStr.Length, out SIZE s2);
                 measuredX += s1.cx + 8 + s2.cx + groupSpacing;
             }
@@ -743,12 +744,19 @@ namespace SmartFanCooling.Services
             int drawY = topPaddingY;
             bool isTransparentMode = (bgAlpha < 50);
 
-            // 1. FPS (ONLY rendered when game is active and real-time FPS > 0! Completely hides Hz 240)
+            // 1. FPS (Always rendered when user enables it, shows "--" before first sample)
             if (shouldRenderFps)
             {
                 DrawGdiText(memDc, "FPS |", ref drawX, drawY, labelColorRef, 8, isTransparentMode);
-                uint fpsColor = GetDynamicColorRef(fpsVal >= 50 ? 40 : 80, 50f, 80f);
-                DrawGdiText(memDc, $"{fpsVal}", ref drawX, drawY, fpsColor, groupSpacing, isTransparentMode);
+                if (fpsVal > 0)
+                {
+                    uint fpsColor = GetDynamicColorRef(fpsVal >= 50 ? 40 : 80, 50f, 80f);
+                    DrawGdiText(memDc, $"{fpsVal}", ref drawX, drawY, fpsColor, groupSpacing, isTransparentMode);
+                }
+                else
+                {
+                    DrawGdiText(memDc, "--", ref drawX, drawY, labelColorRef, groupSpacing, isTransparentMode);
+                }
             }
 
             // 2. CPU

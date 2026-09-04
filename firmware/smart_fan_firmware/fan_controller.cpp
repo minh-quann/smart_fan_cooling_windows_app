@@ -64,18 +64,15 @@ static uint16_t calculateTargetRpmFromPercent(uint8_t percent) {
 }
 
 void initFan() {
-  // Setup PWM via LEDC
-  ledcSetup(FAN_PWM_CHANNEL, FAN_PWM_FREQ, FAN_PWM_RES);
-  ledcAttachPin(PIN_FAN_PWM, FAN_PWM_CHANNEL);
-  writeFanDuty(0);  // Start with fan OFF
-
   // Setup tachometer interrupt — use INPUT (external 10kΩ pull-up to 3.3V)
   pinMode(PIN_FAN_TACH, INPUT);
   attachInterrupt(digitalPinToInterrupt(PIN_FAN_TACH), tachISR, FALLING);
-
   _lastRpmCalc = millis();
 
-  // Restore fan settings from NVS flash (fanPercent is the source of truth)
+  // Restore fan settings from NVS flash BEFORE configuring PWM output.
+  // This avoids the "fan stops then restarts" issue during boot:
+  // Previously: setup PWM → writeFanDuty(0) → read NVS → writeFanDuty(saved).
+  // Now:        read NVS → setup PWM → writeFanDuty(saved) directly.
   _fanPrefs.begin("fan_cfg", true);  // Read-only
   _fanOn = _fanPrefs.getBool("fan_on", true);
   _fanPercent = _fanPrefs.getUChar("fan_pct", 30);
@@ -89,9 +86,14 @@ void initFan() {
   _targetRpm = calculateTargetRpmFromPercent(_fanPercent);
   _rpm = _targetRpm;
 
-  // Apply to hardware directly — do NOT call setFanSpeed/setFanOn to avoid marking dirty
+  // Setup PWM via LEDC — apply saved duty IMMEDIATELY (no intermediate fan stop)
+  ledcSetup(FAN_PWM_CHANNEL, FAN_PWM_FREQ, FAN_PWM_RES);
+  ledcAttachPin(PIN_FAN_PWM, FAN_PWM_CHANNEL);
+
   if (_fanOn && _fanPercent > 0) {
     writeFanDuty(getCurrentTargetDuty());
+  } else {
+    writeFanDuty(0);
   }
 
   Serial.printf("[FAN] Restored from NVS: on=%d, pct=%d%%, rpm=%d\n", _fanOn, _fanPercent, _targetRpm);
