@@ -19,6 +19,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.2.6" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.241114003" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.3" />
@@ -63,28 +64,22 @@
     <Message Text=" [1/2] PUBLISHING RELEASE BINARIES (win-x64)...                  " Importance="high" />
     <Message Text="=================================================================" Importance="high" />
     
-    <MSBuild Projects="$(MSBuildProjectFullPath)"
-             Targets="Publish"
-             Properties="Configuration=Release;Platform=x64;RuntimeIdentifier=win-x64;SelfContained=true;WindowsAppSDKSelfContained=true;AppVersion=$(AppVersion)" />
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Publish" Properties="Configuration=Release;Platform=x64;RuntimeIdentifier=win-x64;SelfContained=true;WindowsAppSDKSelfContained=true;AppVersion=$(AppVersion)" />
 
     <Message Text="=================================================================" Importance="high" />
     <Message Text=" [2/2] COMPILING INNO SETUP EXE INSTALLER v$(AppVersion)...      " Importance="high" />
     <Message Text="=================================================================" Importance="high" />
 
-    <Exec Command="&quot;C:\Program Files\Inno Setup 7\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;"
-          Condition="Exists('C:\Program Files\Inno Setup 7\ISCC.exe')" />
+    <Exec Command="&quot;C:\Program Files\Inno Setup 7\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;" Condition="Exists('C:\Program Files\Inno Setup 7\ISCC.exe')" />
           
-    <Exec Command="&quot;C:\Program Files (x86)\Inno Setup 6\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;"
-          Condition="!Exists('C:\Program Files\Inno Setup 7\ISCC.exe') And Exists('C:\Program Files (x86)\Inno Setup 6\ISCC.exe')" />
+    <Exec Command="&quot;C:\Program Files (x86)\Inno Setup 6\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;" Condition="!Exists('C:\Program Files\Inno Setup 7\ISCC.exe') And Exists('C:\Program Files (x86)\Inno Setup 6\ISCC.exe')" />
 
-    <Exec Command="&quot;C:\Program Files\Inno Setup 6\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;"
-          Condition="!Exists('C:\Program Files\Inno Setup 7\ISCC.exe') And !Exists('C:\Program Files (x86)\Inno Setup 6\ISCC.exe') And Exists('C:\Program Files\Inno Setup 6\ISCC.exe')" />
+    <Exec Command="&quot;C:\Program Files\Inno Setup 6\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;" Condition="!Exists('C:\Program Files\Inno Setup 7\ISCC.exe') And !Exists('C:\Program Files (x86)\Inno Setup 6\ISCC.exe') And Exists('C:\Program Files\Inno Setup 6\ISCC.exe')" />
 
-    <Exec Command="&quot;$(LocalAppData)\Programs\Inno Setup 6\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;"
-          Condition="!Exists('C:\Program Files\Inno Setup 7\ISCC.exe') And !Exists('C:\Program Files (x86)\Inno Setup 6\ISCC.exe') And !Exists('C:\Program Files\Inno Setup 6\ISCC.exe') And Exists('$(LocalAppData)\Programs\Inno Setup 6\ISCC.exe')" />
+    <Exec Command="&quot;$(LocalAppData)\Programs\Inno Setup 6\ISCC.exe&quot; /DMyAppVersion=&quot;$(AppVersion)&quot; &quot;$(MSBuildProjectDirectory)\build\installer.iss&quot;" Condition="!Exists('C:\Program Files\Inno Setup 7\ISCC.exe') And !Exists('C:\Program Files (x86)\Inno Setup 6\ISCC.exe') And !Exists('C:\Program Files\Inno Setup 6\ISCC.exe') And Exists('$(LocalAppData)\Programs\Inno Setup 6\ISCC.exe')" />
 
     <Message Text="=================================================================" Importance="high" />
-    <Message Text=" SUCCESS! v$(AppVersion) Installer => OutputInstaller\            " Importance="high" />
+    <Message Text=" SUCCESS! v$(AppVersion) Installer =&gt; OutputInstaller\            " Importance="high" />
     <Message Text="=================================================================" Importance="high" />
   </Target>
 </Project>

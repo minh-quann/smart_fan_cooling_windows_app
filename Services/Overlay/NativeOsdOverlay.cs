@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 using SmartFanCooling.Services.Interfaces;
@@ -7,6 +8,8 @@ namespace SmartFanCooling.Services
 {
     public class NativeOsdOverlay : INativeOsdOverlay, IDisposable
     {
+        // ETW-based FPS tracker for real game frame rate measurement
+        private EtwFpsTracker? _etwFpsTracker;
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
         private static extern IntPtr CreateWindowEx(
             uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
@@ -445,8 +448,55 @@ namespace SmartFanCooling.Services
         private DateTime _lastFpsSampleTime = DateTime.MinValue;
         private int _lastCalculatedFps = 0;
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        /// <summary>
+        /// Set the ETW FPS tracker instance for real game FPS measurement.
+        /// </summary>
+        public void SetEtwFpsTracker(EtwFpsTracker? tracker)
+        {
+            _etwFpsTracker = tracker;
+        }
+
+        /// <summary>
+        /// Calculate real game FPS using ETW DXGI PresentStart events (primary),
+        /// with DWM composition timing as fallback.
+        /// ETW approach tracks actual frame submissions per-process from DirectX/Vulkan,
+        /// while DWM only measures the desktop compositor refresh rate.
+        /// </summary>
         private int CalculateRealGameFps()
         {
+            // Primary: Use ETW-based FPS tracking for accurate per-process game FPS
+            if (_etwFpsTracker != null && _etwFpsTracker.IsRunning)
+            {
+                try
+                {
+                    // Get the foreground window's process ID
+                    IntPtr fgHwnd = GetForegroundWindow();
+                    if (fgHwnd != IntPtr.Zero)
+                    {
+                        GetWindowThreadProcessId(fgHwnd, out uint fgPid);
+                        if (fgPid > 0)
+                        {
+                            int etwFps = _etwFpsTracker.GetFps((int)fgPid);
+                            if (etwFps > 0)
+                                return etwFps;
+                        }
+                    }
+
+                    // If foreground process has no FPS data, try highest FPS among all tracked processes
+                    int highestFps = _etwFpsTracker.GetHighestFps();
+                    if (highestFps > 0)
+                        return highestFps;
+                }
+                catch { /* Fall through to DWM fallback */ }
+            }
+
+            // Fallback: DWM composition timing (measures compositor rate, not game FPS)
             try
             {
                 DWM_TIMING_INFO timing = new DWM_TIMING_INFO();

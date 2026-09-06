@@ -49,6 +49,9 @@ namespace SmartFanCooling.ViewModels
 
         private NativeOsdOverlay? _osdWindow;
 
+        // ETW-based FPS tracker for real game frame rate measurement (requires Admin)
+        private EtwFpsTracker? _etwFpsTracker;
+
         public string OverlayBackgroundOpacityPercentText => $"{Math.Round(OverlayBackgroundOpacity * 100):F0}%";
         public string OverlayFontSizePxText => $"{OverlayFontSize} px";
         public string OsdRefreshIntervalPxText => $"{OsdRefreshIntervalMs} ms";
@@ -201,6 +204,14 @@ namespace SmartFanCooling.ViewModels
                     _osdWindow = new NativeOsdOverlay();
                     _osdWindow.SetPresetPosition(OverlayPositionPreset);
                     _osdWindow.SetClickThrough(IsOverlayLocked);
+
+                    // Start ETW FPS tracker for real game FPS measurement
+                    if (_etwFpsTracker == null)
+                    {
+                        _etwFpsTracker = new EtwFpsTracker();
+                        _etwFpsTracker.Start();
+                    }
+                    _osdWindow.SetEtwFpsTracker(_etwFpsTracker);
                 }
 
                 _osdWindow.ShowWindow();
@@ -218,6 +229,10 @@ namespace SmartFanCooling.ViewModels
             {
                 _osdWindow.Dispose();
                 _osdWindow = null;
+
+                // Dispose ETW FPS tracker when overlay is disabled
+                _etwFpsTracker?.Dispose();
+                _etwFpsTracker = null;
             }
         }
 
