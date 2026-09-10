@@ -98,7 +98,9 @@ namespace SmartFanCooling.ViewModels
 
                 if (IsConnected && ActiveConnectionType == "USB_SERIAL")
                 {
-                    _serialService.SetTargetRpm(value);
+                    // Only send SetFanSpeed — _fanPercent is the single source of truth in firmware.
+                    // Sending SetTargetRpm would cause firmware to recalculate percent via
+                    // calculatePercentFromRpm() which may round differently.
                     _serialService.SetFanSpeed(pct);
                 }
             }

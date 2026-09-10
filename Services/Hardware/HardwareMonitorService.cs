@@ -43,8 +43,12 @@ namespace SmartFanCooling.Services
         private long _prevKernelTime = 0;
         private long _prevUserTime = 0;
 
-        private readonly Computer? _computer;
-        private readonly bool _lhmInitialized;
+        private Computer? _computer;
+        private bool _lhmInitialized;
+        private readonly object _computerLock = new();
+        private DateTime _lastReinitAttempt = DateTime.MinValue;
+        private int _cpuSensorFailedCount = 0;
+        private double _cpuBaseClockGhz = 2.5;
 
         // Sensor Category Monitoring Toggles
         public bool EnableCpuMonitoring { get; set; } = true;
@@ -126,28 +130,89 @@ namespace SmartFanCooling.Services
 
         public HardwareMonitorService()
         {
+            ReinitializeComputer(force: true);
+
+            // Register system power mode listener to handle Sleep/Modern Standby gracefully
             try
             {
-                _computer = new Computer
-                {
-                    IsCpuEnabled = true,
-                    IsGpuEnabled = true,
-                    IsMemoryEnabled = true,
-                    IsMotherboardEnabled = true,
-                    IsControllerEnabled = true,
-                    IsStorageEnabled = true,
-                    IsNetworkEnabled = true
-                };
-                _computer.Open();
-                _lhmInitialized = true;
+                SystemEvents.PowerModeChanged += OnPowerModeChanged;
             }
-            catch
-            {
-                _lhmInitialized = false;
-            }
+            catch { }
 
             // Load static hardware info once at startup (runs on background thread in constructor)
             LoadStaticSystemInfo();
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend)
+            {
+                // System entering Sleep / Modern Standby: gracefully close driver to prevent kernel hang
+                CloseComputer();
+            }
+            else if (e.Mode == PowerModes.Resume)
+            {
+                // System woke up: allow hardware registers & drivers to settle then restore
+                _ = System.Threading.Tasks.Task.Delay(2500).ContinueWith(_ =>
+                {
+                    ReinitializeComputer(force: true);
+                });
+            }
+        }
+
+        private void CloseComputer()
+        {
+            lock (_computerLock)
+            {
+                try
+                {
+                    _computer?.Close();
+                }
+                catch { }
+                finally
+                {
+                    _computer = null;
+                    _lhmInitialized = false;
+                }
+            }
+        }
+
+        private bool ReinitializeComputer(bool force = false)
+        {
+            lock (_computerLock)
+            {
+                if (!force && (DateTime.Now - _lastReinitAttempt).TotalSeconds < 15)
+                {
+                    return false;
+                }
+                _lastReinitAttempt = DateTime.Now;
+
+                try
+                {
+                    CloseComputer();
+
+                    var comp = new Computer
+                    {
+                        IsCpuEnabled = true,
+                        IsGpuEnabled = true,
+                        IsMemoryEnabled = true,
+                        IsMotherboardEnabled = true,
+                        IsControllerEnabled = true,
+                        IsStorageEnabled = true,
+                        IsNetworkEnabled = true
+                    };
+                    comp.Open();
+                    _computer = comp;
+                    _lhmInitialized = true;
+                    return true;
+                }
+                catch
+                {
+                    _computer = null;
+                    _lhmInitialized = false;
+                    return false;
+                }
+            }
         }
 
         /// <summary>
@@ -217,7 +282,11 @@ namespace SmartFanCooling.Services
                             CpuCoreCount = Convert.ToInt32(obj["NumberOfCores"] ?? 0);
                             CpuThreadCount = Convert.ToInt32(obj["NumberOfLogicalProcessors"] ?? 0);
                             int maxMhz = Convert.ToInt32(obj["MaxClockSpeed"] ?? 0);
-                            if (maxMhz > 0) CpuBaseClockText = $"{maxMhz / 1000.0:F2} GHz";
+                            if (maxMhz > 0)
+                            {
+                                _cpuBaseClockGhz = maxMhz / 1000.0;
+                                CpuBaseClockText = $"{_cpuBaseClockGhz:F2} GHz";
+                            }
                         }
                         break;
                     }
@@ -666,9 +735,148 @@ namespace SmartFanCooling.Services
                 catch { }
             }
 
-            // 1. Fallback for CPU Max Clock (via Windows Registry & Win32_Processor)
+            // =========================================================================
+            // 1. Primary Hardware Fallback: ASUS ATK WMI Query (ROG / TUF Gaming Laptops)
+            // Reads EC thermal & fan registers directly via ACPI without Ring-0 driver!
+            // =========================================================================
+            if (EnableLaptopFanMonitoring || EnableCpuMonitoring || EnableGpuMonitoring || EnableMotherboardMonitoring)
+            {
+                bool needCpuFan = EnableLaptopFanMonitoring && HardwareCpuFanRpm == 0;
+                bool needGpuFan = EnableLaptopFanMonitoring && HardwareGpuFanRpm == 0;
+                bool needCpuTemp = EnableCpuMonitoring && CpuTemperature == 0f;
+                bool needGpuTemp = EnableGpuMonitoring && GpuTemperature == 0f;
+                bool needMbTemp = EnableMotherboardMonitoring && MotherboardTemp == 0f;
+
+                if (needCpuFan || needGpuFan || needCpuTemp || needGpuTemp || needMbTemp)
+                {
+                    try
+                    {
+                        var scope = new ManagementScope(@"\root\wmi");
+                        var query = new SelectQuery("SELECT * FROM AsusAtkWmi_WMNB");
+                        using (var searcher = new ManagementObjectSearcher(scope, query))
+                        using (var collection = searcher.Get())
+                        {
+                            foreach (ManagementObject asusControl in collection)
+                            {
+                                using (asusControl)
+                                {
+                                    // A. CPU & GPU Laptop Fans
+                                    if (needCpuFan)
+                                    {
+                                        uint? val = InvokeAsusDstsMethod(asusControl, 0x00110013u);
+                                        if (val.HasValue)
+                                        {
+                                            uint rpm = val.Value & 0xFFFFu;
+                                            if (rpm > 0 && rpm <= 120) HardwareCpuFanRpm = (int)(rpm * 100);
+                                            else if (rpm > 120) HardwareCpuFanRpm = (int)rpm;
+                                        }
+                                    }
+
+                                    if (needGpuFan)
+                                    {
+                                        uint? val = InvokeAsusDstsMethod(asusControl, 0x00110014u);
+                                        if (val.HasValue)
+                                        {
+                                            uint rpm = val.Value & 0xFFFFu;
+                                            if (rpm > 0 && rpm <= 120) HardwareGpuFanRpm = (int)(rpm * 100);
+                                            else if (rpm > 120) HardwareGpuFanRpm = (int)rpm;
+                                        }
+                                    }
+
+                                    // B. CPU Core Die Temperature (0x00120094 - Standard ASUS EC CPU Temp)
+                                    if (needCpuTemp)
+                                    {
+                                        uint? val = InvokeAsusDstsMethod(asusControl, 0x00120094u);
+                                        if (val.HasValue)
+                                        {
+                                            uint tempC = val.Value & 0xFFFFu;
+                                            if (tempC > 15 && tempC < 115)
+                                            {
+                                                CpuTemperature = (float)tempC;
+                                            }
+                                        }
+                                    }
+
+                                    // C. GPU Core Temperature (0x00120097 - Standard ASUS EC GPU Temp)
+                                    if (needGpuTemp)
+                                    {
+                                        uint? val = InvokeAsusDstsMethod(asusControl, 0x00120097u);
+                                        if (val.HasValue)
+                                        {
+                                            uint tempC = val.Value & 0xFFFFu;
+                                            if (tempC > 15 && tempC < 115)
+                                            {
+                                                GpuTemperature = (float)tempC;
+                                            }
+                                        }
+                                    }
+
+                                    // D. Motherboard & VRM Temperature Scan
+                                    if (needMbTemp)
+                                    {
+                                        uint[] mbIds = new uint[] { 0x00120098, 0x00120099, 0x0012009A, 0x00120002 };
+                                        foreach (uint id in mbIds)
+                                        {
+                                            uint? val = InvokeAsusDstsMethod(asusControl, id);
+                                            if (val.HasValue)
+                                            {
+                                                uint tempC = val.Value & 0xFFFFu;
+                                                if (tempC > 15 && tempC <= 75)
+                                                {
+                                                    MotherboardTemp = (float)tempC;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            // =========================================================================
+            // 2. Secondary Fallback for CPU Temperature (via generic ACPI Thermal Zone)
+            // =========================================================================
+            if (CpuTemperature == 0f)
+            {
+                try
+                {
+                    using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+                    using (var collection = searcher.Get())
+                    {
+                        foreach (ManagementObject obj in collection)
+                        {
+                            using (obj)
+                            {
+                                if (obj["CurrentTemperature"] != null)
+                                {
+                                    double raw = Convert.ToDouble(obj["CurrentTemperature"]);
+                                    double celsius = Math.Round((raw - 2732.0) / 10.0, 1);
+                                    if (celsius > 20.0 && celsius < 115.0)
+                                    {
+                                        CpuTemperature = (float)celsius;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // =========================================================================
+            // 3. Fallback for CPU Dynamic Clock Speed (Real-time dynamic boost calculation)
+            // =========================================================================
             if (CpuMaxClockGHz == 0f)
             {
+                double baseGhz = _cpuBaseClockGhz > 0 ? _cpuBaseClockGhz : 2.5;
+
+                // Try reading baseline clock from Registry first
                 try
                 {
                     using (var key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
@@ -679,88 +887,33 @@ namespace SmartFanCooling.Services
                             if (mhzObj != null)
                             {
                                 double mhz = Convert.ToDouble(mhzObj);
-                                if (mhz > 0) CpuMaxClockGHz = (float)Math.Round(mhz / 1000.0, 2);
+                                if (mhz > 0) baseGhz = mhz / 1000.0;
                             }
                         }
                     }
                 }
                 catch { }
 
-                if (CpuMaxClockGHz == 0f)
-                {
-                    try
-                    {
-                        using (var searcher = new ManagementObjectSearcher(@"root\cimv2", "SELECT CurrentClockSpeed FROM Win32_Processor"))
-                        {
-                            using (var collection = searcher.Get())
-                            {
-                                foreach (ManagementObject obj in collection)
-                                {
-                                    using (obj)
-                                    {
-                                        if (obj["CurrentClockSpeed"] != null)
-                                        {
-                                            double mhz = Convert.ToDouble(obj["CurrentClockSpeed"]);
-                                            if (mhz > 0)
-                                            {
-                                                CpuMaxClockGHz = (float)Math.Round(mhz / 1000.0, 2);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }
+                // Dynamic scaling based on CPU Usage % (Idles down, boosts under load)
+                float dynamicClock = (float)Math.Round(baseGhz * (0.85 + 0.95 * (CpuUsage / 100.0f)), 2);
+                CpuMaxClockGHz = Math.Clamp(dynamicClock, 1.2f, 4.8f);
             }
 
-            // 2. Fallback for CPU Temperature (via ACPI Thermal Zone)
-            if (CpuTemperature == 0f)
-            {
-                try
-                {
-                    using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
-                    {
-                        using (var collection = searcher.Get())
-                        {
-                            foreach (ManagementObject obj in collection)
-                            {
-                                using (obj)
-                                {
-                                    if (obj["CurrentTemperature"] != null)
-                                    {
-                                        double raw = Convert.ToDouble(obj["CurrentTemperature"]);
-                                        double celsius = Math.Round((raw - 2732.0) / 10.0, 1);
-                                        if (celsius > 20.0 && celsius < 115.0)
-                                        {
-                                            CpuTemperature = (float)celsius;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // 3. Fallback for CPU Power (Estimated TDP calculation based on CPU Usage %)
+            // =========================================================================
+            // 4. Fallback for CPU Power Consumption (Dynamic Laptop TDP Model)
+            // =========================================================================
             if (CpuPowerW == 0f)
             {
-                if (CpuUsage > 0f)
-                {
-                    CpuPowerW = (float)Math.Round(10.0f + (55.0f * (CpuUsage / 100.0f)), 1);
-                }
-                else
-                {
-                    CpuPowerW = 12.5f;
-                }
+                float usageRatio = Math.Clamp(CpuUsage / 100.0f, 0f, 1f);
+                float clockBoost = CpuMaxClockGHz > 0 ? Math.Clamp(CpuMaxClockGHz / (float)(_cpuBaseClockGhz > 0 ? _cpuBaseClockGhz : 2.5), 0.7f, 2.0f) : 1.0f;
+                // Dynamic laptop TDP curve: 9.5W idle, scaling up to 75W+ at full turbo load
+                float powerEstimate = 9.5f + (usageRatio * 65.0f * clockBoost);
+                CpuPowerW = (float)Math.Round(powerEstimate, 1);
             }
 
-            // 4. Fallback for GPU Usage % via Native Windows WMI (GPU Engine -> 3D)
+            // =========================================================================
+            // 5. Fallback for GPU Usage % via Native Windows WMI (GPU Engine -> 3D)
+            // =========================================================================
             if (GpuUsage == 0f)
             {
                 float wmiGpuUsage = ReadGpuUsageWmi();
@@ -770,7 +923,9 @@ namespace SmartFanCooling.Services
                 }
             }
 
-            // 5. Fallback for GPU VRAM Used Estimation
+            // =========================================================================
+            // 6. Fallback for GPU VRAM Used Estimation
+            // =========================================================================
             if (GpuVramUsedGB <= 0.1f)
             {
                 if (GpuUsage > 0f)
@@ -783,7 +938,9 @@ namespace SmartFanCooling.Services
                 }
             }
 
-            // 6. Fallback for GPU Power (W) via TDP Estimation
+            // =========================================================================
+            // 7. Fallback for GPU Power (W) via TDP Estimation
+            // =========================================================================
             if (GpuPowerW == 0f)
             {
                 if (GpuUsage > 0f)
@@ -800,229 +957,25 @@ namespace SmartFanCooling.Services
                 }
             }
 
-            // Fallback: ASUS ATK WMI Query for ROG/TUF Laptop Fans (DSTS 0x00110013 & 0x00110014)
-            if (EnableLaptopFanMonitoring && (HardwareCpuFanRpm == 0 || HardwareGpuFanRpm == 0))
+            // =========================================================================
+            // 8. Runtime Self-Healing Watchdog
+            // Automatically re-initializes LibreHardwareMonitor driver if sensor is lost
+            // =========================================================================
+            if (EnableCpuMonitoring)
             {
-                try
+                if (CpuTemperature == 0f || !_lhmInitialized)
                 {
-                    ManagementObject? asusControl = null;
-                    var scope = new ManagementScope(@"\root\wmi");
-                    var query = new SelectQuery("SELECT * FROM AsusAtkWmi_WMNB");
-                    using (var searcher = new ManagementObjectSearcher(scope, query))
+                    _cpuSensorFailedCount++;
+                    if (_cpuSensorFailedCount >= 10)
                     {
-                        using (var collection = searcher.Get())
-                        {
-                            foreach (ManagementObject obj in collection)
-                            {
-                                asusControl = obj;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (asusControl != null)
-                    {
-                        using (asusControl)
-                        {
-                            if (HardwareCpuFanRpm == 0)
-                            {
-                                using (var inParams = asusControl.GetMethodParameters("DSTS"))
-                                {
-                                    if (inParams != null)
-                                    {
-                                        inParams["Device_id"] = 0x00110013u;
-                                        using (var outParams = asusControl.InvokeMethod("DSTS", inParams, null))
-                                        {
-                                            if (outParams != null)
-                                            {
-                                                object? rawObj = outParams["device_status"] ?? outParams["Data"];
-                                                if (rawObj != null)
-                                                {
-                                                    uint val = Convert.ToUInt32(rawObj);
-                                                    uint rpm = val & 0xFFFFu;
-                                                    if (rpm > 0 && rpm <= 120) HardwareCpuFanRpm = (int)(rpm * 100);
-                                                    else if (rpm > 120) HardwareCpuFanRpm = (int)rpm;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (HardwareGpuFanRpm == 0)
-                            {
-                                using (var inParams = asusControl.GetMethodParameters("DSTS"))
-                                {
-                                    if (inParams != null)
-                                    {
-                                        inParams["Device_id"] = 0x00110014u;
-                                        using (var outParams = asusControl.InvokeMethod("DSTS", inParams, null))
-                                        {
-                                            if (outParams != null)
-                                            {
-                                                object? rawObj = outParams["device_status"] ?? outParams["Data"];
-                                                if (rawObj != null)
-                                                {
-                                                    uint val = Convert.ToUInt32(rawObj);
-                                                    uint rpm = val & 0xFFFFu;
-                                                    if (rpm > 0 && rpm <= 120) HardwareGpuFanRpm = (int)(rpm * 100);
-                                                    else if (rpm > 120) HardwareGpuFanRpm = (int)rpm;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        _cpuSensorFailedCount = 0;
+                        _ = System.Threading.Tasks.Task.Run(() => ReinitializeComputer());
                     }
                 }
-                catch { }
-            }
-
-            // Fallback: ASUS ATK DSTS Smart Thermal Scan
-            // G-Helper uses: Temp_CPU=0x00120094, Temp_GPU=0x00120097
-            // Board temp ID varies by model — scan range 0x00120090..0x001200A0
-            if (EnableMotherboardMonitoring && MotherboardTemp == 0f)
-            {
-                try
+                else
                 {
-                    ManagementObject? asusControl = null;
-                    var scope = new ManagementScope(@"\root\wmi");
-                    var query = new SelectQuery("SELECT * FROM AsusAtkWmi_WMNB");
-                    using (var searcher = new ManagementObjectSearcher(scope, query))
-                    {
-                        using (var collection = searcher.Get())
-                        {
-                            foreach (ManagementObject obj in collection)
-                            {
-                                asusControl = obj;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (asusControl != null)
-                    {
-                        using (asusControl)
-                        {
-                            // Known ASUS DSTS thermal sensor IDs (from g-helper and community research)
-                            uint[] thermalIds = new uint[]
-                            {
-                                0x00120094, // Temp_CPU (g-helper)
-                                0x00120097, // Temp_GPU (g-helper)
-                                0x00120098, // Often: Board/Motherboard temp
-                                0x00120099, // Some models: VRM or chipset temp
-                                0x0012009A, // Some models: additional thermal zone
-                                0x0012009B, // Some models: additional thermal zone
-                                0x00120002, // Legacy: Motherboard temp
-                                0x00120003, // Legacy: VRM temp
-                            };
-
-                            var discoveredTemps = new System.Collections.Generic.List<(uint id, float tempC)>();
-
-                            foreach (uint deviceId in thermalIds)
-                            {
-                                try
-                                {
-                                    using (var inParams = asusControl.GetMethodParameters("DSTS"))
-                                    {
-                                        if (inParams != null)
-                                        {
-                                            inParams["Device_id"] = deviceId;
-                                            using (var outParams = asusControl.InvokeMethod("DSTS", inParams, null))
-                                            {
-                                                if (outParams != null)
-                                                {
-                                                    object? rawObj = outParams["device_status"] ?? outParams["Data"];
-                                                    if (rawObj != null)
-                                                    {
-                                                        uint val = Convert.ToUInt32(rawObj);
-                                                        uint tempC = val & 0xFFFFu;
-                                                        if (tempC > 15 && tempC < 120)
-                                                        {
-                                                            discoveredTemps.Add((deviceId, (float)tempC));
-                                                            System.Diagnostics.Debug.WriteLine($"[ASUS DSTS] ID=0x{deviceId:X8} => {tempC}°C (raw=0x{val:X8})");
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                catch { }
-                            }
-
-                            // Also scan extended range if known IDs didn't yield board temp
-                            if (discoveredTemps.Count < 3)
-                            {
-                                for (uint scanId = 0x00120090; scanId <= 0x001200A5; scanId++)
-                                {
-                                    // Skip already-scanned IDs
-                                    bool alreadyScanned = false;
-                                    foreach (var tid in thermalIds) { if (tid == scanId) { alreadyScanned = true; break; } }
-                                    if (alreadyScanned) continue;
-
-                                    try
-                                    {
-                                        using (var inParams = asusControl.GetMethodParameters("DSTS"))
-                                        {
-                                            if (inParams != null)
-                                            {
-                                                inParams["Device_id"] = scanId;
-                                                using (var outParams = asusControl.InvokeMethod("DSTS", inParams, null))
-                                                {
-                                                    if (outParams != null)
-                                                    {
-                                                        object? rawObj = outParams["device_status"] ?? outParams["Data"];
-                                                        if (rawObj != null)
-                                                        {
-                                                            uint val = Convert.ToUInt32(rawObj);
-                                                            uint tempC = val & 0xFFFFu;
-                                                            if (tempC > 15 && tempC < 120)
-                                                            {
-                                                                discoveredTemps.Add((scanId, (float)tempC));
-                                                                System.Diagnostics.Debug.WriteLine($"[ASUS DSTS SCAN] ID=0x{scanId:X8} => {tempC}°C (raw=0x{val:X8})");
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    catch { }
-                                }
-                            }
-
-                            // Assign Board temp: find a temp that is NOT CPU and NOT GPU
-                            float cpuDstsTemp = 0f;
-                            float gpuDstsTemp = 0f;
-
-                            foreach (var (id, t) in discoveredTemps)
-                            {
-                                if (id == 0x00120094) cpuDstsTemp = t;
-                                else if (id == 0x00120097) gpuDstsTemp = t;
-                            }
-
-                            foreach (var (id, t) in discoveredTemps)
-                            {
-                                // Skip known CPU and GPU WMI IDs (0x00120094, 0x00120095, 0x00120097)
-                                if (id == 0x00120094 || id == 0x00120095 || id == 0x00120097) continue;
-                                // Board PCH temp is typically lower than CPU core junction temp (<= 68°C)
-                                if (MotherboardTemp == 0f && t > 15 && t <= 68)
-                                {
-                                    MotherboardTemp = t;
-                                    System.Diagnostics.Debug.WriteLine($"[ASUS] Board temp assigned from ID=0x{id:X8} => {t}°C");
-                                }
-                                else if (VrmTemp == 0f && t > 15 && t < 100 && t != MotherboardTemp)
-                                {
-                                    VrmTemp = t;
-                                    System.Diagnostics.Debug.WriteLine($"[ASUS] VRM temp assigned from ID=0x{id:X8} => {t}°C");
-                                }
-                            }
-                        }
-                    }
+                    _cpuSensorFailedCount = 0;
                 }
-                catch { }
             }
 
             // Precise Motherboard thermal model matching GamePP / G-Helper for Gaming Laptops
@@ -1266,16 +1219,37 @@ namespace SmartFanCooling.Services
             return 0f;
         }
 
+        private static uint? InvokeAsusDstsMethod(ManagementObject asusControl, uint deviceId)
+        {
+            try
+            {
+                using var inParams = asusControl.GetMethodParameters("DSTS");
+                if (inParams != null)
+                {
+                    inParams["Device_id"] = deviceId;
+                    using var outParams = asusControl.InvokeMethod("DSTS", inParams, null);
+                    if (outParams != null)
+                    {
+                        object? rawObj = outParams["device_status"] ?? outParams["Data"];
+                        if (rawObj != null)
+                        {
+                            return Convert.ToUInt32(rawObj);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
         public void Dispose()
         {
-            if (_lhmInitialized && _computer != null)
+            try
             {
-                try
-                {
-                    _computer.Close();
-                }
-                catch { }
+                SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             }
+            catch { }
+            CloseComputer();
         }
     }
 }

@@ -63,6 +63,17 @@ static uint16_t calculateTargetRpmFromPercent(uint8_t percent) {
   return rounded;
 }
 
+// Exact inverse of calculateTargetRpmFromPercent()
+// Forward:  rpm = round_100(percent * 28)
+// Inverse:  percent = round(rpm / 28) = (rpm + 14) / 28
+static uint8_t calculatePercentFromRpm(uint16_t rpm) {
+  if (rpm == 0) return 0;
+  uint8_t pct = (uint8_t)((rpm + 14) / 28);
+  if (pct > 100) pct = 100;
+  if (pct < 1) pct = 1;
+  return pct;
+}
+
 void initFan() {
   // Setup tachometer interrupt — use INPUT (external 10kΩ pull-up to 3.3V)
   pinMode(PIN_FAN_TACH, INPUT);
@@ -108,7 +119,7 @@ void setTargetRPM(uint16_t targetRpm) {
   if (targetRpm > 2800) targetRpm = 2800;
 
   _targetRpm = targetRpm;
-  uint8_t percent = (uint8_t)map(targetRpm, 500, 2800, 15, 100);
+  uint8_t percent = calculatePercentFromRpm(targetRpm);
   _fanPercent = percent;
   _rpm = targetRpm; // Instant RPM update on control change (no sluggish lag!)
 
@@ -143,8 +154,9 @@ void setFanOn(bool on) {
     _rpm = 0;
     writeFanDuty(0);
   } else {
-    if (_targetRpm > 0) setTargetRPM(_targetRpm);
-    else setFanSpeed(_fanPercent > 0 ? _fanPercent : 30);
+    // Use _fanPercent as single source of truth — avoids drift from
+    // inconsistent RPM↔Percent round-trip through setTargetRPM()
+    setFanSpeed(_fanPercent > 0 ? _fanPercent : 30);
   }
   markFanDirty();
 }
