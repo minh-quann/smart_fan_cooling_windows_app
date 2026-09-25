@@ -115,25 +115,25 @@ namespace SmartFanCooling.Services
             string userId = WindowsIdentity.GetCurrent().Name;
 
             // Configure delay, task execution priority, and admin elevation based on priority setting
-            string delay = "PT1S";
+            string delayElement = "";
             string taskPriority = "2";
             string runLevel = "HighestAvailable";
 
             if (priorityLevel != null && priorityLevel.StartsWith("Bình thường", StringComparison.OrdinalIgnoreCase))
             {
-                delay = "PT5S";
-                taskPriority = "5";
+                delayElement = "\n      <Delay>PT2S</Delay>";
+                taskPriority = "4";
                 runLevel = "HighestAvailable";
             }
             else if (priorityLevel != null && priorityLevel.StartsWith("Trì hoãn", StringComparison.OrdinalIgnoreCase))
             {
-                delay = "PT15S";
+                delayElement = "\n      <Delay>PT10S</Delay>";
                 taskPriority = "7";
                 runLevel = "LeastPrivilege";
             }
-            else // Cao (High Priority)
+            else // Cao (High Priority) - Launch instantly without any delay
             {
-                delay = "PT1S";
+                delayElement = ""; // Zero delay, instant trigger on logon
                 taskPriority = "2";
                 runLevel = "HighestAvailable";
             }
@@ -147,8 +147,7 @@ namespace SmartFanCooling.Services
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
-      <UserId>{EscapeXml(userId)}</UserId>
-      <Delay>{delay}</Delay>
+      <UserId>{EscapeXml(userId)}</UserId>{delayElement}
     </LogonTrigger>
   </Triggers>
   <Principals>

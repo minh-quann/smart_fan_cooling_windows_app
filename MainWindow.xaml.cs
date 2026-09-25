@@ -200,13 +200,14 @@ namespace SmartFanCooling
             }
             catch { }
 
+            // Register system tray icon immediately so user sees instant taskbar feedback on startup
+            SetupSystemTrayIcon();
+
             ViewModel = new MainViewModel();
             if (this.Content is FrameworkElement rootElement)
             {
                 rootElement.DataContext = ViewModel;
             }
-
-            SetupSystemTrayIcon();
 
             if (this.AppWindow != null)
             {

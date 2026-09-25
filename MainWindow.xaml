@@ -10,7 +10,6 @@
     xmlns:profiles="using:SmartFanCooling.Views.Profiles"
     xmlns:hardware="using:SmartFanCooling.Views.Hardware"
     xmlns:oled="using:SmartFanCooling.Views.OledStudio"
-    xmlns:osd="using:SmartFanCooling.Views.OsdHud"
     xmlns:esp="using:SmartFanCooling.Views.EspManager"
     xmlns:sensors="using:SmartFanCooling.Views.Sensors"
     xmlns:settings="using:SmartFanCooling.Views.Settings"
@@ -58,11 +57,6 @@
                 <NavigationViewItem Content="Tùy Biến 2 Màn OLED" Tag="5">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7B8;"/>
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="HUD Overlay Game/App" Tag="6">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE7F4;"/>
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="Quản Lý Device ESP32" Tag="7">
@@ -186,9 +180,6 @@
 
                         <!-- TAB 5: TÙY BIẾN 2 MÀN OLED -->
                         <oled:OledCustomizerView Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVisibilityConverter}, ConverterParameter=5}"/>
-
-                        <!-- TAB 6: HUD OVERLAY GAME/APP -->
-                        <osd:OsdHudView Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVisibilityConverter}, ConverterParameter=6}"/>
 
                         <!-- TAB 7: QUẢN LÝ DEVICE ESP32 -->
                         <esp:EspManagerView Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVisibilityConverter}, ConverterParameter=7}"/>

@@ -60,8 +60,8 @@ namespace SmartFanCooling.ViewModels
 
             // Intentionally bypass generated property to avoid triggering OnChanged handlers during init
 #pragma warning disable MVVMTK0034
-            bool isRegistered = StartupService.IsStartupTaskRegistered();
-            SetProperty(ref _startWithWindows, isRegistered, nameof(StartWithWindows));
+            // Fast init from persisted settings cache to avoid blocking UI thread with schtasks.exe process
+            SetProperty(ref _startWithWindows, settings.StartWithWindows, nameof(StartWithWindows));
             SetProperty(ref _startMinimizedToTray, settings.StartMinimizedToTray, nameof(StartMinimizedToTray));
             SetProperty(ref _minimizeToTray, settings.MinimizeToTray, nameof(MinimizeToTray));
             SetProperty(ref _selectedBaudRate, settings.SelectedBaudRate, nameof(SelectedBaudRate));
@@ -104,6 +104,21 @@ namespace SmartFanCooling.ViewModels
 #pragma warning restore MVVMTK0034
 
             SyncSensorTogglesToService();
+
+            // Verify Task Scheduler registration asynchronously without freezing UI thread during startup
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                bool isRegistered = StartupService.IsStartupTaskRegistered();
+                if (isRegistered != StartWithWindows)
+                {
+                    App.MainWindowInstance?.DispatcherQueue.TryEnqueue(() =>
+                    {
+#pragma warning disable MVVMTK0034
+                        SetProperty(ref _startWithWindows, isRegistered, nameof(StartWithWindows));
+#pragma warning restore MVVMTK0034
+                    });
+                }
+            });
         }
 
         /// <summary>

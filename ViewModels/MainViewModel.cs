@@ -15,7 +15,6 @@ namespace SmartFanCooling.ViewModels
     /// - MainViewModel.OledCanvas.cs
     /// - MainViewModel.AppProfiles.cs
     /// - MainViewModel.GpioTest.cs
-    /// - MainViewModel.OsdHud.cs
     /// - MainViewModel.Connectivity.cs
     /// </summary>
     public partial class MainViewModel : ObservableObject
@@ -168,6 +167,15 @@ namespace SmartFanCooling.ViewModels
                 });
             };
 
+            // React when background hardware scan completes
+            _hardwareService.OnStaticInfoLoaded += () =>
+            {
+                App.MainWindowInstance?.DispatcherQueue.TryEnqueue(() =>
+                {
+                    LoadStaticHardwareInfo(force: true);
+                });
+            };
+
             LoadProfiles();
             LoadAppMappings();
             LoadRpmPresets();
@@ -299,23 +307,6 @@ namespace SmartFanCooling.ViewModels
                         CpuUsage, GpuUsage, CpuPowerW, GpuPowerW,
                         CpuMaxClockGHz, GpuClockMHz, RamUsedGB, RamTotalGB, MotherboardTemp);
                 }
-
-                // Update Native Floating OSD Overlay Window
-                if (IsOverlayEnabled)
-                {
-                    if (_osdWindow == null)
-                    {
-                        _osdWindow = new NativeOsdOverlay();
-                        _osdWindow.SetPresetPosition(OverlayPositionPreset);
-                        _osdWindow.SetClickThrough(IsOverlayLocked);
-                    }
-                    UpdateOsdOverlayNow();
-                }
-                else if (_osdWindow != null)
-                {
-                    _osdWindow.Dispose();
-                    _osdWindow = null;
-                }
             }
             finally
             {
@@ -327,9 +318,9 @@ namespace SmartFanCooling.ViewModels
         /// Maps: Motherboard, BIOS, Windows Version, CPU cores/threads/base clock,
         /// RAM type/speed/slots, GPU VRAM total, Storage info.
         /// </summary>
-        private void LoadStaticHardwareInfo()
+        private void LoadStaticHardwareInfo(bool force = false)
         {
-            if (_staticInfoLoaded) return;
+            if (_staticInfoLoaded && !force) return;
             _staticInfoLoaded = true;
 
             MotherboardName = _hardwareService.MotherboardName;

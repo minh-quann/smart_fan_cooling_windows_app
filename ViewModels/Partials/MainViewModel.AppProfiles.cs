@@ -17,7 +17,14 @@ namespace SmartFanCooling.ViewModels
     /// </summary>
     public partial class MainViewModel
     {
-        // App Mappings (Win32 APIs GetForegroundWindow & GetWindowThreadProcessId are defined in MainViewModel.OsdHud.cs)
+        // Win32 APIs for foreground window process detection
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        // App Mappings
         public ObservableCollection<AppMapping> AppMappings { get; } = new();
         [ObservableProperty] private bool _isAutoAppSwitchEnabled = true;
 

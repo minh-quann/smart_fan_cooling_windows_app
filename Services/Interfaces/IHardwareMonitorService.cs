@@ -7,6 +7,9 @@ namespace SmartFanCooling.Services.Interfaces
     /// </summary>
     public interface IHardwareMonitorService : IDisposable
     {
+        // Event fired when static hardware info is loaded or updated asynchronously
+        event Action? OnStaticInfoLoaded;
+
         // Real-time CPU Telemetry
         float CpuTemperature { get; }
         float CpuUsage { get; }
