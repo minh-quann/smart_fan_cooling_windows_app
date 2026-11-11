@@ -145,7 +145,8 @@ namespace SmartFanCooling.ViewModels
                         {
                             using var proc = Process.GetProcessById((int)processId);
                             activeProcName = proc.ProcessName;
-                            try { activeExePath = proc.MainModule?.FileName ?? ""; } catch { }
+                            // NOTE: Do NOT access proc.MainModule — it calls EnumProcessModules
+                            // which conflicts with anti-cheat systems (EAC, Vanguard, etc.)
                         }
                         catch { }
                     }

@@ -38,16 +38,6 @@ namespace SmartFanCooling
         [DllImport("user32.dll")]
         private static extern bool GetCursorPos(out POINT lpPoint);
 
-        // Low-level mouse hook for scroll-to-adjust fan speed over tray icon
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
-
-        [DllImport("user32.dll")]
-        private static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
         [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr GetModuleHandle(string? lpModuleName);
 
@@ -56,7 +46,6 @@ namespace SmartFanCooling
         private static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconRect);
 
         private delegate IntPtr SubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, nuint uIdSubclass, nuint dwRefData);
-        private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         private const int NIM_ADD = 0x00000000;
         private const int NIM_MODIFY = 0x00000001;
@@ -69,9 +58,7 @@ namespace SmartFanCooling
         private const int WM_LBUTTONDBLCLK = 0x0203;
         private const int WM_RBUTTONUP = 0x0205;
         private const int WM_COMMAND = 0x0111;
-        // Mouse hook constants
-        private const int WH_MOUSE_LL = 14;
-        private const int WM_MOUSEWHEEL = 0x020A;
+
 
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT
@@ -93,16 +80,6 @@ namespace SmartFanCooling
             public IntPtr hWnd;
             public uint uID;
             public Guid guidItem;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct MSLLHOOKSTRUCT
-        {
-            public POINT pt;
-            public int mouseData;
-            public int flags;
-            public int time;
-            public IntPtr dwExtraInfo;
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -164,8 +141,6 @@ namespace SmartFanCooling
         private IntPtr _hwnd;
         private IntPtr _msgHwnd = IntPtr.Zero;
         private SubclassProc? _wndProc; // prevent GC collection
-        private LowLevelMouseProc? _mouseHookProc; // prevent GC collection of hook delegate
-        private IntPtr _mouseHook = IntPtr.Zero;
         private TrayFanSpeedPopup? _trayFanPopup;
 
         public MainViewModel ViewModel { get; }
@@ -265,9 +240,6 @@ namespace SmartFanCooling
 
                 _wndProc = new SubclassProc(TrayIconSubclassProc);
                 SetWindowSubclass(targetHwnd, _wndProc, 1, 0);
-
-                // Install low-level mouse hook for scroll-to-adjust fan speed over tray icon
-                InstallTrayMouseWheelHook();
             }
             catch { }
         }
@@ -321,54 +293,6 @@ namespace SmartFanCooling
             this.Activate();
         }
 
-        /// <summary>
-        /// Installs a global low-level mouse hook to capture scroll wheel events over the tray icon.
-        /// </summary>
-        private void InstallTrayMouseWheelHook()
-        {
-            _mouseHookProc = TrayMouseHookCallback;
-            _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseHookProc, GetModuleHandle(null), 0);
-        }
-
-        /// <summary>
-        /// Low-level mouse hook callback. Intercepts WM_MOUSEWHEEL when cursor is over our tray icon
-        /// and adjusts fan speed ±4% per scroll notch (matches firmware encoder step).
-        /// </summary>
-        private IntPtr TrayMouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
-        {
-            if (nCode >= 0 && (int)wParam == WM_MOUSEWHEEL)
-            {
-                var hookStruct = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-
-                // Check if cursor is precisely over our tray icon using Shell_NotifyIconGetRect
-                var nii = new NOTIFYICONIDENTIFIER
-                {
-                    cbSize = (uint)Marshal.SizeOf<NOTIFYICONIDENTIFIER>(),
-                    hWnd = _nid.hWnd,
-                    uID = (uint)_nid.uID,
-                    guidItem = Guid.Empty
-                };
-
-                if (Shell_NotifyIconGetRect(ref nii, out RECT iconRect) == 0) // S_OK
-                {
-                    if (hookStruct.pt.X >= iconRect.Left && hookStruct.pt.X <= iconRect.Right &&
-                        hookStruct.pt.Y >= iconRect.Top && hookStruct.pt.Y <= iconRect.Bottom)
-                    {
-                        // Only adjust if connected and not in auto fan curve mode
-                        if (ViewModel.IsConnected && !ViewModel.IsAutoMode)
-                        {
-                            // Extract wheel delta: HIWORD of mouseData (positive = scroll up, negative = scroll down)
-                            int delta = (short)((hookStruct.mouseData >> 16) & 0xFFFF);
-                            int step = delta > 0 ? 4 : -4; // 4% per notch (matches firmware ENCODER_STEP)
-                            SetTrayFanSpeed(Math.Clamp(ViewModel.FanPwm + step, 0, 100));
-                        }
-                        return (IntPtr)1; // Consume scroll event over our tray icon
-                    }
-                }
-            }
-
-            return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
-        }
 
         /// <summary>
         /// Sets fan speed from tray controls (context menu presets or scroll wheel).
@@ -413,12 +337,6 @@ namespace SmartFanCooling
                     _trayFanPopup = null;
                 }
 
-                // Unhook low-level mouse hook
-                if (_mouseHook != IntPtr.Zero)
-                {
-                    UnhookWindowsHookEx(_mouseHook);
-                    _mouseHook = IntPtr.Zero;
-                }
 
                 Microsoft.Win32.SystemEvents.SessionEnding -= SystemEvents_SessionEnding;
                 Shell_NotifyIcon(NIM_DELETE, ref _nid);
